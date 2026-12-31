@@ -1,0 +1,60 @@
+name: Build MicroVM image
+on:
+  workflow_dispatch:
+    inputs:
+      source_image:
+        description: 'Public or same-account ECR Mempengy image, pinned with @sha256 digest'
+        required: true
+        type: string
+      snapshot_compatible:
+        description: 'I verified this source image meets AWS snapshot/OpenSSL requirements'
+        required: true
+        type: boolean
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  build:
+    if: ${{ inputs.snapshot_compatible }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: microvm-image
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      BUILD_ROLE_ARN: ${{ vars.MICROVM_BUILD_ROLE_ARN }}
+      BASE_IMAGE_ARN: ${{ vars.MICROVM_BASE_IMAGE_ARN }}
+      ARTIFACT_BUCKET: ${{ vars.MICROVM_ARTIFACT_BUCKET }}
+      SOURCE_IMAGE: ${{ inputs.source_image }}
+      IMAGE_NAME: mempengy-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Prepare immutable image artifact
+        run: |
+          node scripts/package-image.mjs "$SOURCE_IMAGE" "$RUNNER_TEMP/microvm-image"
+          (cd "$RUNNER_TEMP/microvm-image" && zip "$RUNNER_TEMP/microvm-image.zip" Dockerfile bootstrap.mjs)
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_GITHUB_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Upload artifact
+        run: |
+          test -n "$ARTIFACT_BUCKET"
+          aws s3 cp "$RUNNER_TEMP/microvm-image.zip" "s3://$ARTIFACT_BUCKET/microvm/$IMAGE_NAME.zip"
+      - name: Create and await the MicroVM image
+        id: image
+        env:
+          ARTIFACT_URI: s3://${{ vars.MICROVM_ARTIFACT_BUCKET }}/microvm/mempengy-${{ github.run_id }}-${{ github.run_attempt }}.zip
+        run: node scripts/create-image.mjs
+      - name: Show image version
+        env:
+          IMAGE_ARN: ${{ steps.image.outputs.image_arn }}
+          IMAGE_VERSION: ${{ steps.image.outputs.image_version }}
+        run: |
+          echo "Image: $IMAGE_ARN"
+          echo "Version: $IMAGE_VERSION"

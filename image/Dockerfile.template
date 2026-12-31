@@ -1,0 +1,5 @@
+FROM __MEMPENGY_IMAGE__
+WORKDIR /app
+COPY --chown=1001:1001 bootstrap.mjs /app/microvm/bootstrap.mjs
+HEALTHCHECK NONE
+CMD ["node", "/app/microvm/bootstrap.mjs"]
